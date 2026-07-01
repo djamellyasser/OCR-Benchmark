@@ -35,12 +35,12 @@ ocr-doker/
 | # | Model | Lines (iatf.pdf) | Time | Engine |
 |---|-------|------------------|------|--------|
 | 1 | **PP-OCRv4** | 86 | 12–18 s | `rapidocr_onnxruntime` (fully ONNX) |
-| 2 | **TrOCR** | 4 (1/page) | 75 s | HuggingFace `transformers` + `optimum[onnxruntime]` |
+| 2 | **TrOCR** | 372 | 406 s | DBNet detection + `transformers` TrOCR via `optimum[onnxruntime]` |
 | 3 | **PARSeq** | 289 | 23–70 s | `python-doctr` (DBNet + PARSeq) |
 | 4 | **DBNet+CRNN** | 371 | 13 s | `python-doctr` (DBNet + CRNN) |
 | 5 | **MobileNetV3** | 376 | 6–15 s | `python-doctr` (lightweight) |
 
-> *Times are CPU-only on an Intel i7-10850H. Lines vary because each model detects text regions differently — PP-OCRv4 is the most conservative; docTR models over-detect on form-like layouts.*
+> *Times are CPU-only on an Intel i7-10850H. Lines vary because each model detects text regions differently — PP-OCRv4 is the most conservative; docTR models over-detect on form-like layouts. TrOCR previously produced 4 lines (garbage); the DBNet detection backbone was added in v2 to give meaningful per-word output — at the cost of ~1 s per word.*
 
 ### Engine lifecycle (strict)
 
@@ -119,8 +119,8 @@ pip install -r requirements.txt
 ### Optional dependencies
 
 ```bash
-# TrOCR engine
-pip install torch transformers "optimum[onnxruntime]"
+# TrOCR engine (recognition + DBNet detection)
+pip install torch transformers "optimum[onnxruntime]" python-doctr
 
 # docTR engines (PARSeq, DBNet+CRNN, MobileNetV3)
 pip install python-doctr
@@ -139,5 +139,6 @@ See `requirements.txt` for full list.
 
 - **TrOCR import**: `ORTModelForVision2Seq` lives in `optimum.onnxruntime`, not `optimum.onnx`
 - **TrOCR export**: removed invalid `from_transformers=` kwarg; use `export=True` only
+- **TrOCR detection backbone**: TrOCR is recognition-only; was returning 1 garbled string per page. Added docTR DBNet detection (`db_resnet34`) to find text regions first, then recognise each crop. 93× line improvement on iatf.pdf (4 → 372).
 - **docTR parameter**: fixed `rec_arch=` → `reco_arch=` (was silently falling back to default CRNN for all three docTR engines)
 - **Graceful missing torch**: all `close()` methods wrap `import torch` in try/except so missing PyTorch doesn't crash the pipeline

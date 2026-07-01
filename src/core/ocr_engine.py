@@ -216,13 +216,19 @@ _TrOCR_MODEL: Any = None
 
 
 class TrOCREngine(BaseOCREngine):
-    """TrOCR (Transformer OCR) via HuggingFace ``transformers``.
+    """TrOCR recognition with docTR DBNet text detection.
 
-    The model is exported to ONNX on first use via ``optimum.onnx``,
-    then all subsequent inference uses ONNX Runtime.
+    Detection finds text regions via docTR's DBNet, then each cropped
+    region is passed to TrOCR (ONNX-exported via ``optimum``) for
+    recognition.  This avoids the "single blob for the whole page"
+    problem that pure TrOCR would produce.
+
+    Detection arch can be overridden via ``config["det_arch"]``
+    (default: ``db_resnet34``).
     """
 
     _MODEL_ID = "microsoft/trocr-base-printed"
+    _DET_ARCH = "db_resnet34"
 
     def _build(self) -> None:
         try:
@@ -265,6 +271,18 @@ class TrOCREngine(BaseOCREngine):
                 import torch
                 torch.cuda.empty_cache()
 
+        # Load docTR DBNet detection
+        det_arch = self._config.get("det_arch", self._DET_ARCH)
+        print(f"[INFO] Loading TrOCR detector ({det_arch}) …",
+              file=sys.stderr)
+        try:
+            from doctr.models import detection_predictor
+            self._detector = detection_predictor(det_arch, pretrained=True)
+        except Exception as exc:
+            raise OCREngineError(
+                f"Failed to load TrOCR detector ({det_arch}): {exc}"
+            ) from exc
+
     def _run_inference(self, image_bgr: np.ndarray) -> List[OCRResultLine]:
         import torch
 
@@ -272,28 +290,60 @@ class TrOCREngine(BaseOCREngine):
         if _TrOCR_PROCESSOR is None or _TrOCR_MODEL is None:
             raise OCREngineError("TrOCR not initialised. Call _build() first.")
 
-        # Convert BGR → RGB PIL
-        img_rgb = image_bgr[:, :, ::-1]
-        from PIL import Image
-        pil_img = Image.fromarray(img_rgb)
-
-        pixel_values = _TrOCR_PROCESSOR(images=pil_img, return_tensors="pt").pixel_values
-
-        generated_ids = _TrOCR_MODEL.generate(pixel_values)
-        text = _TrOCR_PROCESSOR.batch_decode(
-            generated_ids, skip_special_tokens=True
-        )[0]
-
-        # TrOCR returns a single string for the whole image (no per-char bbox).
-        # We wrap it as one result line with a full-page bbox and dummy conf.
         h, w = image_bgr.shape[:2]
-        return [
-            OCRResultLine(
-                text=text.strip(),
-                confidence=1.0,
-                bbox=[(0, 0), (w, 0), (w, h), (0, h)],
+
+        # ---- 1. Detect text regions via docTR DBNet ----
+        img_rgb = image_bgr[:, :, ::-1].copy()
+        det_result = self._detector([img_rgb])[0]
+        boxes = det_result["words"]  # (N, 5) – [xmin, ymin, xmax, ymax, conf]
+
+        if len(boxes) == 0:
+            return []
+
+        # ---- 2. Recognise each crop with TrOCR ----
+        from PIL import Image
+
+        lines: List[OCRResultLine] = []
+        for box in boxes:
+            xmin_n, ymin_n, xmax_n, ymax_n, det_conf = box
+
+            # Normalised → pixel
+            x1 = int(xmin_n * w)
+            y1 = int(ymin_n * h)
+            x2 = int(xmax_n * w)
+            y2 = int(ymax_n * h)
+
+            # Expand crop slightly (5 % padding) for context
+            pad_x = max(1, int((x2 - x1) * 0.05))
+            pad_y = max(1, int((y2 - y1) * 0.05))
+            x1 = max(0, x1 - pad_x)
+            y1 = max(0, y1 - pad_y)
+            x2 = min(w, x2 + pad_x)
+            y2 = min(h, y2 + pad_y)
+
+            crop = img_rgb[y1:y2, x1:x2]
+            if crop.shape[0] < 5 or crop.shape[1] < 5:
+                continue
+
+            pil_crop = Image.fromarray(crop)
+            pixel_values = _TrOCR_PROCESSOR(
+                images=pil_crop, return_tensors="pt"
+            ).pixel_values
+            generated_ids = _TrOCR_MODEL.generate(pixel_values)
+            text = _TrOCR_PROCESSOR.batch_decode(
+                generated_ids, skip_special_tokens=True
+            )[0].strip()
+
+            bbox = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+            lines.append(
+                OCRResultLine(
+                    text=text,
+                    confidence=float(det_conf),
+                    bbox=bbox,
+                )
             )
-        ]
+
+        return lines
 
     def close(self) -> None:
         global _TrOCR_MODEL
@@ -303,6 +353,7 @@ class TrOCREngine(BaseOCREngine):
             except Exception:
                 pass
             _TrOCR_MODEL = None
+        self._detector = None  # type: ignore[assignment]
         try:
             import torch
             torch.cuda.empty_cache()
