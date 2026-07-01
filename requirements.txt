@@ -1,0 +1,12 @@
+rapidocr-onnxruntime>=1.3.18
+PyMuPDF>=1.23.0
+numpy>=1.24.0
+huggingface_hub>=0.20.0
+
+# Optional — required for TrOCR engine
+# torch>=2.0.0
+# transformers>=4.36.0
+# optimum[onnxruntime]>=1.16.0
+
+# Optional — required for PARSeq / DBNet+CRNN / MobileNetV3 engines
+# python-doctr>=1.0.0
