@@ -23,6 +23,9 @@ ocr-doker/
 │   │   └── pdf_parser.py     # PyMuPDF in-memory rasterizer
 │   │
 │   └── utils/
+│
+├── notebooks/
+│   └── vlm_ocr_comparison.ipynb  # VLM vs OCR-only (Mistral, Gemma)
 │       ├── comparator.py     # JSON diff (SequenceMatcher, bbox distance)
 │       ├── exceptions.py     # Custom exception hierarchy
 │       ├── formatter.py      # JSON/text output + multi-model report
@@ -67,6 +70,20 @@ python main.py --compare ref.json cand.json
 # Help
 python main.py --help
 ```
+
+### VLM comparison notebook
+
+```bash
+pip install jupyter matplotlib accelerate bitsandbytes sentencepiece
+jupyter notebook notebooks/vlm_ocr_comparison.ipynb
+```
+
+Compares **MobileNetV3** (OCR-only) with **LLaVA-NeXT-Mistral-7B** and
+**Gemma-3-4B** on the same PDFs.  Same JSON/CSV output format; adds
+confidence histograms, Jaccard text-overlap, and timing comparisons.
+Requires ~4 GB VRAM for 4-bit quantised inference (falls back to CPU).
+See `docs/models.md` § *Confidence score* for caveats on cross-model
+comparability.
 
 ### Streamlit dashboard
 
