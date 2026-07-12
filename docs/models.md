@@ -154,3 +154,87 @@ Picking a model depends on the trade-off you need: PP-OCRv4 is
 lightest and dependency-free but misses text; docTR models find more
 text but need PyTorch; TrOCR is the most accurate recogniser but is
 prohibitively slow on CPU.
+
+---
+
+## Confidence score
+
+Every result line in the output JSON and CSV carries a
+`confidence_score` between 0 and 1, but **the computation differs
+per engine**. The scores are **not directly comparable** across
+models — only within rows of the same engine.
+
+### How each engine computes it
+
+| Engine | Aggregation | Source | Meaning |
+|---|---|---|---|
+| PP-OCRv4 | `mean` | RapidOCR CTC decoder | Mean per-character max-softmax of the recognised string |
+| TrOCR | `mean` | docTR DBNet detector | **Detection** probability‑map activation inside the bounding box — NOT a recognition score |
+| PARSeq | `mean` | docTR PARSeq post‑processor | Mean per‑token max‑softmax up to EOS (clipped to [0,1]) |
+| DBNet+CRNN | `min` | docTR CRNN CTC post‑processor | Worst‑character per‑timestep max‑softmax (most conservative) |
+| MobileNetV3 | `min` | docTR CRNN CTC post‑processor | Same as DBNet+CRNN |
+
+**PP-OCRv4** (`rapidocr_onnxruntime`):
+The CTC decoder computes the max softmax probability at each
+non‑blank, non‑duplicate timestep, then averages them:
+
+```
+confidence = mean( max_softmax(t) for t in selected_timesteps )
+```
+
+**TrOCR**:
+The docTR DBNet detector returns a probability map where each pixel
+estimates the likelihood of being inside a text region. The
+confidence is the mean of that map over the detected bounding box:
+
+```
+confidence = mean( probability_map[x1:x2, y1:y2] )
+```
+
+This is a **detection** score — it says "how likely this region
+contains text", not "how well the text was read". TrOCR itself does
+not expose a recognition confidence.
+
+**PARSeq**:
+The autoregressive decoder outputs a softmax distribution at each
+token position. The confidence is the mean of the max probabilities
+across positions up to the end‑of‑sequence token:
+
+```
+confidence = mean( max_softmax(pos) for pos in [0..EOS) )
+```
+
+**DBNet+CRNN** (and **MobileNetV3**):
+The CTC decoder outputs a softmax at each timestep. The confidence
+is the **minimum** of the per‑timestep max probabilities:
+
+```
+confidence = min( max_softmax(t) for t in all_timesteps )
+```
+
+Using `min` means the whole word is penalised by its least confident
+character — a single ambiguous character drags the score down.
+This is stricter than the mean used by PP-OCRv4 and PARSeq.
+
+### Important caveats
+
+1. **TrOCR confidence is not a recognition score.** It reflects
+   *detection* quality only. A high TrOCR confidence means the
+   detector was sure a text region exists; it says nothing about
+   whether the recognised text is accurate.
+
+2. **Mean vs. min changes scale.** PP-OCRv4 and PARSeq use `mean`,
+   which is pulled up by high‑confidence characters. DBNet+CRNN and
+   MobileNetV3 use `min`, which bottoms out on the weakest
+   character. For identical recognition quality, the CRNN engines
+   will *always* report lower confidence than PARSeq or PP-OCRv4.
+
+3. **Different vocabularies.** Each model's softmax distribution is
+   over a different character set (PP-OCRv4: ~6 000 Chinese + Latin
+   chars; docTR: ~100 Latin + digits; TrOCR: ~50 000 subword
+   tokens). Confidence magnitude is influenced by vocabulary size —
+   larger vocabularies tend to produce lower per‑class probabilities.
+
+4. **No ground truth.** These are purely *model‑internal* signals,
+   not accuracy metrics. A high confidence does not guarantee
+   correct text, and a low confidence does not guarantee an error.
